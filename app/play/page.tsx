@@ -6,7 +6,7 @@ import { Frame, Icon } from "@/components/ui";
 import { applyOutcome, buildRound, optionsFor, type Outcome } from "@/lib/game";
 import { displayName, parentPhrase, partnerPhrase, relationPhrase, t, thisIs, whoQuestion } from "@/lib/i18n";
 import { judgeSpoken } from "@/lib/match";
-import { canListen, chime, listenOnce, playBlob, speak } from "@/lib/speech";
+import { canListen, chime, listenOnce, playBlob, speak, stopSound } from "@/lib/speech";
 import { loadVoice, playerName, useFamily, useSettings } from "@/lib/store";
 import type { Person } from "@/lib/types";
 
@@ -31,8 +31,12 @@ export default function Play() {
   const [micOk, setMicOk] = useState(false);
   const repeated = useRef(new Set<string>());
   const stopListening = useRef<(() => void) | null>(null);
+  // Which card is showing. Sound that was meant for an earlier card checks this
+  // before it starts, so pressing "next" can never be followed by the old voice.
+  const card = useRef(0);
 
   useEffect(() => setMicOk(canListen()), []);
+  useEffect(() => () => stopSound(), []);
 
   const startRound = useCallback((from: Person[]) => {
     repeated.current = new Set();
@@ -53,6 +57,8 @@ export default function Play() {
   // a face that needed help is slipped back in for later, and that must not
   // wipe the answer that was just given.
   useEffect(() => {
+    card.current += 1;
+    stopSound();
     if (!target || !people) return;
     const live = people.find((p) => p.id === target.id) ?? target;
     setOptions(optionsFor(live, people.filter((p) => p.photos.length)));
@@ -97,10 +103,15 @@ export default function Play() {
       }
 
       if (!settings.sound) return;
+      const forCard = card.current;
       if (outcome !== "revealed") chime();
       const voice = target.hasVoice ? await loadVoice(target).catch(() => undefined) : undefined;
       const line = `${outcome === "revealed" ? "" : s.correct + ". "}${thisIs(target, lang)}, ${relationPhrase(target, people, lang)}.`;
-      setTimeout(() => (voice ? playBlob(voice) : speak(line, lang)), outcome === "revealed" ? 100 : 700);
+      setTimeout(() => {
+        if (card.current !== forCard) return;
+        if (voice) playBlob(voice);
+        else speak(line, lang);
+      }, outcome === "revealed" ? 100 : 700);
     },
     [target, people, answered, recordProgress, index, settings.sound, s, lang],
   );
@@ -147,8 +158,9 @@ export default function Play() {
 
   const playVoice = async () => {
     if (!target) return;
+    const forCard = card.current;
     const voice = await loadVoice(target).catch(() => undefined);
-    if (voice) playBlob(voice);
+    if (voice && card.current === forCard) playBlob(voice);
   };
 
   if (!people || !queue) return <main className="play" />;

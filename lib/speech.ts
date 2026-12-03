@@ -32,11 +32,66 @@ export function listenOnce(lang: Lang): { promise: Promise<string[]>; stop: () =
   return { promise, stop: () => rec.abort() };
 }
 
+/**
+ * Hebrew text without vowels does not say who is being spoken to: "שלך" reads
+ * as shelkha (to a man) or shelakh (to a woman), and phone voices pick the
+ * masculine. Everything spoken to the player is spoken to her, so the
+ * second-person words get their feminine vowels before they reach the voice.
+ * Only the spoken text changes; nothing on screen is vocalized.
+ */
+const TO_HER: Record<string, string> = {
+  שלך: "שֶׁלָּךְ",
+  לך: "לָךְ",
+  אותך: "אוֹתָךְ",
+  איתך: "אִתָּךְ",
+  אתך: "אִתָּךְ",
+  ממך: "מִמֵּךְ",
+  בשבילך: "בִּשְׁבִילֵךְ",
+  אלייך: "אֵלַיִךְ",
+  אליך: "אֵלַיִךְ",
+  עלייך: "עָלַיִךְ",
+  עליך: "עָלַיִךְ",
+  בך: "בָּךְ",
+  בעלך: "בַּעְלֵךְ",
+  אשתך: "אִשְׁתֵּךְ",
+  נכדך: "נֶכְדֵּךְ",
+  נכדתך: "נֶכְדָּתֵךְ",
+  נכדייך: "נְכָדַיִךְ",
+  נכדיך: "נְכָדַיִךְ",
+  ילדייך: "יְלָדַיִךְ",
+  ילדיך: "יְלָדַיִךְ",
+  בנך: "בְּנֵךְ",
+  בתך: "בִּתֵּךְ",
+};
+const TO_HER_RE = new RegExp(
+  `(^|[^\u0590-\u05FF])(${Object.keys(TO_HER)
+    .sort((a, b) => b.length - a.length)
+    .join("|")})(?=$|[^\u0590-\u05FF])`,
+  "g",
+);
+
+export function toHer(text: string): string {
+  return text.replace(TO_HER_RE, (_, pre: string, word: string) => pre + TO_HER[word]);
+}
+
+let current: HTMLAudioElement | null = null;
+let currentDone: (() => void) | null = null;
+
+/** Silence everything this app is saying: a recording that is playing and any spoken line. */
+export function stopSound() {
+  if (typeof window === "undefined") return;
+  if (current) {
+    current.pause();
+    currentDone?.();
+  }
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+}
+
 export function speak(text: string, lang: Lang) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   const synth = window.speechSynthesis;
   synth.cancel();
-  const u = new SpeechSynthesisUtterance(text);
+  const u = new SpeechSynthesisUtterance(lang === "he" ? toHer(text) : text);
   u.lang = LOCALE[lang];
   const prefix = lang === "he" ? ["he", "iw"] : ["en"];
   const voice = synth.getVoices().find((v) => prefix.some((p) => v.lang.toLowerCase().startsWith(p)));
@@ -69,14 +124,25 @@ export function chime() {
   }
 }
 
+/** Play a recording. Only one plays at a time: a new one (or stopSound) ends the last. */
 export function playBlob(blob: Blob): Promise<void> {
+  stopSound();
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const a = new Audio(url);
+    let finished = false;
     const done = () => {
+      if (finished) return;
+      finished = true;
+      if (current === a) {
+        current = null;
+        currentDone = null;
+      }
       URL.revokeObjectURL(url);
       resolve();
     };
+    current = a;
+    currentDone = done;
     a.onended = done;
     a.onerror = done;
     a.play().catch(done);
